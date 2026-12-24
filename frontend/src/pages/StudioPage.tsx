@@ -3,6 +3,7 @@ import {
   Sparkles, Dices, Send, Copy, Check, ArrowRight, Plus, Trash2,
   ImagePlus, X, Loader2, RefreshCw, AlertCircle, SlidersHorizontal,
   MessageSquare, Wand2, Maximize2, Wallet, ExternalLink, Compass, Star, ArrowUpRight,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   apiJson, copyText, formatBytes, formatTime, OFFICIAL_SITES, quotaBadgeClass,
@@ -23,6 +24,15 @@ export interface StudioPrefill {
   nonce: number;
 }
 
+interface PromptQCResult {
+  level_before: 'high' | 'medium' | 'low';
+  level_after: 'high' | 'medium' | 'low';
+  fixed: boolean;
+  findings_before?: Record<string, string[]>;
+  findings_after?: Record<string, string[]>;
+  summary: string;
+}
+
 interface ChatMsg {
   id: string;
   role: 'user' | 'assistant';
@@ -31,6 +41,7 @@ interface ChatMsg {
     model?: string;
     prompt_card?: string;
     dadian?: Record<string, { id: number; name: string }[]>;
+    qc?: PromptQCResult | null;
   };
 }
 
@@ -115,8 +126,11 @@ export default function StudioPage({
     parts: Record<string, string>;
     nsfw: number;
     polished_by?: string;
+    qc?: PromptQCResult | null;
   } | null>(null);
   const [showRollDrawer, setShowRollDrawer] = useState(false);
+  const [qcRunning, setQcRunning] = useState(false);
+  const [manualQcInfo, setManualQcInfo] = useState<PromptQCResult | null>(null);
 
   // Generation state
   const enabledChannels = useMemo(() => imageChannels.filter((c) => c.enabled), [imageChannels]);
@@ -420,7 +434,12 @@ export default function StudioPage({
                     ? {
                         ...m,
                         content: ev.full_text || acc,
-                        meta: { model: activeLlm.model, prompt_card: ev.prompt_card, dadian: metaDadian },
+                        meta: {
+                          model: activeLlm.model,
+                          prompt_card: ev.prompt_card,
+                          dadian: metaDadian,
+                          qc: ev.qc || null,
+                        },
                       }
                     : m
                 )
@@ -467,10 +486,29 @@ export default function StudioPage({
     }
   };
 
-  const applyPromptToGenerate = (text: string) => {
+  const applyPromptToGenerate = (text: string, qc?: PromptQCResult | null) => {
     setPrompt(text);
+    setManualQcInfo(qc || null);
     setMobileTab('generate');
-    notify('已填入生图提示词');
+    notify(qc?.fixed ? '已填入质检修复后的提示词' : '已填入生图提示词');
+  };
+
+  const runManualPromptQc = async () => {
+    if (!prompt.trim() || qcRunning) return;
+    setQcRunning(true);
+    try {
+      const r = await apiJson<PromptQCResult & { prompt: string }>('/api/prompt/qc', {
+        method: 'POST',
+        body: JSON.stringify({ prompt: prompt.trim(), auto_fix: true }),
+      });
+      setPrompt(r.prompt);
+      setManualQcInfo(r);
+      notify(r.fixed ? '已完成提示词质检并自动修复' : '提示词质检通过（低风险）');
+    } catch (e: any) {
+      notify(e.message);
+    } finally {
+      setQcRunning(false);
+    }
   };
 
   // Reference image capacity calculation
@@ -632,9 +670,21 @@ export default function StudioPage({
             )}
           </div>
           <p className="text-xs leading-relaxed text-primary whitespace-pre-wrap">{rollResult.prompt}</p>
+          {rollResult.qc && (
+            <div
+              className={`text-[11px] px-2.5 py-1.5 rounded-lg border flex items-center gap-1.5 ${
+                rollResult.qc.level_after === 'low'
+                  ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-600 dark:text-emerald-400'
+                  : 'bg-amber-500/10 border-amber-500/25 text-amber-600 dark:text-amber-400'
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+              <span className="leading-snug">{rollResult.qc.summary}</span>
+            </div>
+          )}
           <div className="flex gap-2 pt-1">
             <button
-              onClick={() => applyPromptToGenerate(rollResult.prompt)}
+              onClick={() => applyPromptToGenerate(rollResult.prompt, rollResult.qc)}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600 text-white hover:bg-blue-500 cursor-pointer"
             >
               填入生图 <ArrowRight className="w-3.5 h-3.5" />
@@ -802,14 +852,34 @@ export default function StudioPage({
 
                       {m.role === 'assistant' && m.meta?.prompt_card && (
                         <div className="mt-2.5 p-2.5 rounded-xl bg-surface-2 border border-blue-500/30 space-y-2">
-                          <div className="flex items-center justify-between text-[11px] font-medium text-blue-400">
-                            <span>已提取最终 Prompt</span>
+                          <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] font-medium text-blue-400">
+                            <span className="inline-flex items-center gap-1.5">
+                              <span>已提取最终 Prompt</span>
+                              {m.meta.qc && (
+                                <span
+                                  title={m.meta.qc.summary}
+                                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] border ${
+                                    m.meta.qc.level_after === 'low'
+                                      ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
+                                      : 'bg-amber-500/12 border-amber-500/30 text-amber-600 dark:text-amber-400'
+                                  }`}
+                                >
+                                  <ShieldCheck className="w-3 h-3" />
+                                  {m.meta.qc.fixed ? '已质检修复' : '质检通过'}
+                                </span>
+                              )}
+                            </span>
                             <span>{m.meta.model}</span>
                           </div>
+                          {m.meta.qc && (
+                            <div className="text-[10.5px] text-muted leading-snug">
+                              {m.meta.qc.summary}
+                            </div>
+                          )}
                           <p className="text-xs text-primary">{m.meta.prompt_card}</p>
                           <div className="flex flex-wrap gap-2">
                             <button
-                              onClick={() => applyPromptToGenerate(m.meta!.prompt_card!)}
+                              onClick={() => applyPromptToGenerate(m.meta!.prompt_card!, m.meta?.qc)}
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-blue-600 text-white hover:bg-blue-500 cursor-pointer"
                             >
                               一键填入生图 <ArrowRight className="w-3.5 h-3.5" />
@@ -1240,17 +1310,44 @@ export default function StudioPage({
 
             {/* Prompt textarea */}
             <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-[11px] text-muted">最终生图提示词（可手改或从左侧专家一键填入）</label>
-                <span className="text-[11px] text-muted">{prompt.length} 字</span>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="text-[11px] text-muted">最终生图提示词（专家输出自动质检，手改后也可一键质检）</label>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={runManualPromptQc}
+                    disabled={qcRunning || !prompt.trim()}
+                    title="用 gpt_qc 检查并自动修复油光/发脏/涂抹/质量堆词与缺失 Constraints"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/12 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 text-[11px] font-medium hover:bg-emerald-500/20 cursor-pointer disabled:opacity-45"
+                  >
+                    {qcRunning ? <Loader2 className="w-3 h-3 animate-spin" /> : <ShieldCheck className="w-3 h-3" />}
+                    质检修复
+                  </button>
+                  <span className="text-[11px] text-muted">{prompt.length} 字</span>
+                </div>
               </div>
               <textarea
                 rows={4}
                 value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
+                onChange={(e) => {
+                  setPrompt(e.target.value);
+                  if (manualQcInfo) setManualQcInfo(null);
+                }}
                 placeholder="输入画面描述，或让左侧提示词专家 / 永乐大典摇一摇为你生成..."
                 className="w-full bg-surface-2 border border-line rounded-xl px-3 py-2.5 text-xs leading-relaxed focus:outline-none focus:border-blue-500"
               />
+              {manualQcInfo && (
+                <div
+                  className={`mt-1.5 text-[11px] px-2.5 py-1.5 rounded-lg border flex items-center gap-1.5 ${
+                    manualQcInfo.level_after === 'low'
+                      ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-600 dark:text-emerald-400'
+                      : 'bg-amber-500/10 border-amber-500/25 text-amber-600 dark:text-amber-400'
+                  }`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                  <span className="leading-snug">{manualQcInfo.summary}</span>
+                </div>
+              )}
             </div>
 
             <button

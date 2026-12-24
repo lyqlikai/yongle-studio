@@ -91,13 +91,33 @@ def _endpoint_url(provider: dict[str, Any], model: str, stream: bool) -> str:
     raise ValueError(f"Unsupported LLM protocol: {proto}")
 
 
+def _merge_system_into_messages(system_prompt: str, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """当上游网关（如 MegaSeek）将 system 消息落盘触发虚拟 tool_call 时，把系统指令内联到首条用户消息。"""
+    if not system_prompt or not messages:
+        return messages
+    cloned = [dict(m) for m in messages]
+    prefix = f"[创作规则]\n{system_prompt}\n[/创作规则]\n\n请严格遵守上述创作规则并直接回复（不要调用任何外部工具）：\n"
+    for m in cloned:
+        if m.get("role") == "user":
+            m["text"] = prefix + (m.get("text") or "")
+            return cloned
+    return [{"role": "user", "text": prefix}] + cloned
+
+
+def _should_inline_system(provider: dict[str, Any], system_prompt: str) -> bool:
+    if not system_prompt:
+        return False
+    base = (provider.get("base_url") or "").lower()
+    return "megaseek.dev" in base
+
+
 def _format_payload(
     proto: str,
     model: str,
     system_prompt: str,
     messages: list[dict[str, Any]],
     stream: bool,
-    max_tokens: int = 2048,
+    max_tokens: int = 2400,
 ) -> dict[str, Any]:
     """
     messages item: {"role": "user"|"assistant", "text": "...", "images": [{"mime": "image/jpeg", "b64": "..."}]}
@@ -232,7 +252,10 @@ async def complete_llm(
     proto = provider.get("protocol", "openai_chat")
     url = _endpoint_url(provider, model, stream=False)
     headers = _build_headers(provider)
-    payload = _format_payload(proto, model, system_prompt, messages, stream=False, max_tokens=max_tokens)
+    eff_sys, eff_msgs = system_prompt, messages
+    if proto == "openai_chat" and _should_inline_system(provider, system_prompt):
+        eff_sys, eff_msgs = "", _merge_system_into_messages(system_prompt, messages)
+    payload = _format_payload(proto, model, eff_sys, eff_msgs, stream=False, max_tokens=max_tokens)
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
         resp = await client.post(url, headers=headers, json=payload)
         if resp.status_code >= 400:
@@ -252,7 +275,10 @@ async def stream_llm(
     proto = provider.get("protocol", "openai_chat")
     url = _endpoint_url(provider, model, stream=True)
     headers = _build_headers(provider)
-    payload = _format_payload(proto, model, system_prompt, messages, stream=True, max_tokens=max_tokens)
+    eff_sys, eff_msgs = system_prompt, messages
+    if proto == "openai_chat" and _should_inline_system(provider, system_prompt):
+        eff_sys, eff_msgs = "", _merge_system_into_messages(system_prompt, messages)
+    payload = _format_payload(proto, model, eff_sys, eff_msgs, stream=True, max_tokens=max_tokens)
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
         async with client.stream("POST", url, headers=headers, json=payload) as resp:
             if resp.status_code >= 400:

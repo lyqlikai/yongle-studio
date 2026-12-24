@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps
 
-from . import dadian
+from . import dadian, gpt_qc
 from .config import FRONTEND_DIST, GALLERY_DIR, REVERSE_DIR, THUMBS_DIR, ensure_dirs
 from .db import get_conn, get_settings, init_db, mask_key, new_id, now_iso, update_settings
 from .image_gen import (
@@ -500,10 +500,29 @@ async def api_dadian_roll(payload: dict[str, Any] = Body(default={})):
         if apply_clean and card:
             card, _ = dadian.beauty_clean(card)
         if card:
+            qc_res = gpt_qc.qc_prompt(card, auto_fix=True)
             rolled["raw_prompt"] = rolled["prompt"]
-            rolled["prompt"] = card
+            rolled["prompt"] = qc_res["prompt"]
             rolled["polished_by"] = model
+            rolled["qc"] = {
+                "level_before": qc_res["level_before"],
+                "level_after": qc_res["level_after"],
+                "fixed": qc_res["fixed"],
+                "findings_before": qc_res["findings_before"],
+                "findings_after": qc_res["findings_after"],
+                "summary": qc_res["summary"],
+            }
     return rolled
+
+
+@app.post("/api/prompt/qc")
+async def api_prompt_qc(payload: dict[str, Any] = Body(...)):
+    """对提示词执行 gpt_qc 确定性质检（默认自动修复中/高风险词与缺失槽位）。"""
+    text = (payload.get("prompt") or "").strip()
+    if not text:
+        raise HTTPException(400, "提示词不能为空")
+    auto_fix = bool(payload.get("auto_fix", True))
+    return gpt_qc.qc_prompt(text, auto_fix=auto_fix)
 
 
 # ==============================================================================
@@ -625,9 +644,31 @@ async def api_chat_stream(payload: dict[str, Any] = Body(...)):
                 yield f"data: {json.dumps({'type': 'delta', 'text': delta}, ensure_ascii=False)}\n\n"
             full_text = "".join(acc).strip()
             prompt_card = extract_prompt_card(full_text)
-            if prompt_card and settings.get("apply_beauty_clean", "1") == "1":
-                prompt_card, _ = dadian.beauty_clean(prompt_card)
-            meta = {"model": model, "prompt_card": prompt_card, "dadian": dadian_ctx["picked"]}
+            has_fenced_card = bool(prompt_card)
+            if not prompt_card and full_text:
+                # 兜底：若模型没套 ```prompt``` 围栏，同样对输出正文做质检，确保任何创作台 LLM 输出都不漏检
+                prompt_card = full_text
+            qc_meta: dict[str, Any] | None = None
+            if prompt_card:
+                if settings.get("apply_beauty_clean", "1") == "1":
+                    prompt_card, _ = dadian.beauty_clean(prompt_card)
+                # 创作台 LLM 生成的提示词强制经过 gpt_qc 质检并自动修复
+                qc_res = gpt_qc.qc_prompt(prompt_card, auto_fix=True)
+                prompt_card = qc_res["prompt"]
+                if qc_res["fixed"]:
+                    if has_fenced_card:
+                        full_text = gpt_qc.replace_prompt_card_in_text(full_text, prompt_card)
+                    else:
+                        full_text = prompt_card
+                qc_meta = {
+                    "level_before": qc_res["level_before"],
+                    "level_after": qc_res["level_after"],
+                    "fixed": qc_res["fixed"],
+                    "findings_before": qc_res["findings_before"],
+                    "findings_after": qc_res["findings_after"],
+                    "summary": qc_res["summary"],
+                }
+            meta = {"model": model, "prompt_card": prompt_card, "dadian": dadian_ctx["picked"], "qc": qc_meta}
             con2 = get_conn()
             try:
                 con2.execute(
@@ -638,7 +679,7 @@ async def api_chat_stream(payload: dict[str, Any] = Body(...)):
                 con2.commit()
             finally:
                 con2.close()
-            yield f"data: {json.dumps({'type': 'done', 'prompt_card': prompt_card, 'full_text': full_text}, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps({'type': 'done', 'prompt_card': prompt_card, 'full_text': full_text, 'qc': qc_meta}, ensure_ascii=False)}\n\n"
         except Exception as exc:
             yield f"data: {json.dumps({'type': 'error', 'error': str(exc)[:400]}, ensure_ascii=False)}\n\n"
 
