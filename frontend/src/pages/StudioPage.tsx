@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Sparkles, Dices, Send, Copy, Check, ArrowRight, Plus, Trash2,
   ImagePlus, X, Loader2, RefreshCw, AlertCircle, SlidersHorizontal,
-  MessageSquare, Wand2, Maximize2, Wallet, ExternalLink, Compass,
+  MessageSquare, Wand2, Maximize2, Wallet, ExternalLink, Compass, Star, ArrowUpRight,
 } from 'lucide-react';
 import {
   apiJson, copyText, formatBytes, formatTime, OFFICIAL_SITES, quotaBadgeClass,
@@ -1259,7 +1259,7 @@ export default function StudioPage({
             ))}
           </div>
           {/* Official Image Sites Quick Links */}
-          <div className="bg-surface border border-line rounded-2xl p-3.5 space-y-2.5">
+          <div className="bg-surface border border-line rounded-2xl p-3.5 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-xs font-semibold">
                 <Compass className="w-4 h-4 text-blue-500" />
@@ -1269,30 +1269,73 @@ export default function StudioPage({
                 onClick={onOpenSites}
                 className="text-[11px] text-blue-400 hover:underline cursor-pointer"
               >
-                查看完整介绍 →
+                查看全部 {OFFICIAL_SITES.length} 站介绍 →
               </button>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {OFFICIAL_SITES.map((site, idx) => (
-                <a
-                  key={site.id}
-                  href={site.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="group p-2.5 rounded-xl bg-surface-2/75 border border-line hover:border-blue-500/50 transition flex flex-col gap-1"
-                >
-                  <div className="flex items-center justify-between gap-1.5">
-                    <span className="text-xs font-semibold text-primary group-hover:text-blue-400 transition truncate">
-                      {idx + 1}. {site.name}
-                    </span>
-                    <ExternalLink className="w-3 h-3 text-muted group-hover:text-blue-400 shrink-0" />
-                  </div>
-                  <div className="text-[10.5px] text-blue-400/90 truncate">
-                    {site.models.join(' · ')}
-                  </div>
-                  <p className="text-[11px] text-muted line-clamp-2 leading-snug">{site.summary}</p>
-                </a>
-              ))}
+
+            {/* Highlighted web-only official sites (not in workbench) */}
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                <Star className="w-3.5 h-3.5 fill-amber-400/30" />
+                <span>官网专属直达（未接入工作台，建议直接去官网生图）</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {OFFICIAL_SITES.filter((s) => !s.inWorkbench).map((site, idx) => (
+                  <a
+                    key={site.id}
+                    href={site.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="group p-3 rounded-xl bg-gradient-to-br from-amber-500/14 via-orange-500/8 to-blue-500/8 border-2 border-amber-500/45 hover:border-amber-400 transition flex flex-col justify-between gap-1.5 shadow-sm"
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="w-5 h-5 shrink-0 rounded-md bg-amber-500 text-gray-950 text-[10px] font-bold flex items-center justify-center">
+                          {idx + 1}
+                        </span>
+                        <span className="text-xs font-bold text-primary group-hover:text-amber-600 dark:group-hover:text-amber-300 transition truncate">
+                          {site.name}
+                        </span>
+                        <span className="shrink-0 text-[9.5px] px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/35 font-semibold">
+                          仅官网
+                        </span>
+                      </div>
+                      <ArrowUpRight className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    </div>
+                    <div className="text-[10.5px] text-amber-700 dark:text-amber-300 font-medium truncate">
+                      {site.models.join(' · ')}
+                    </div>
+                    <p className="text-[11px] text-muted line-clamp-2 leading-snug">{site.summary}</p>
+                  </a>
+                ))}
+              </div>
+            </div>
+
+            {/* Workbench channels official websites */}
+            <div className="space-y-1.5 pt-1 border-t border-line">
+              <div className="text-[11px] text-muted">工作台已接入渠道 · 官方网页入口</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {OFFICIAL_SITES.filter((s) => s.inWorkbench).map((site, idx) => (
+                  <a
+                    key={site.id}
+                    href={site.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="group p-2.5 rounded-xl bg-surface-2/75 border border-line hover:border-blue-500/50 transition flex flex-col gap-1"
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-xs font-semibold text-primary group-hover:text-blue-400 transition truncate">
+                        {idx + 3}. {site.name}
+                      </span>
+                      <ExternalLink className="w-3 h-3 text-muted group-hover:text-blue-400 shrink-0" />
+                    </div>
+                    <div className="text-[10.5px] text-blue-400/90 truncate">
+                      {site.models.join(' · ')}
+                    </div>
+                    <p className="text-[11px] text-muted line-clamp-2 leading-snug">{site.summary}</p>
+                  </a>
+                ))}
+              </div>
             </div>
           </div>
         </section>
