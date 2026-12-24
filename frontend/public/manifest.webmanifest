@@ -1,0 +1,16 @@
+{
+  "name": "永乐画坊",
+  "short_name": "永乐画坊",
+  "description": "个人 AI 提示词专家、永乐大典语料库、图片反推与多渠道生图画廊工作台",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b0c10",
+  "theme_color": "#0b0c10",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
