@@ -135,6 +135,10 @@ export default function StudioPage({
   const [refGalleryItems, setRefGalleryItems] = useState<GalleryItem[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [jobs, setJobs] = useState<GenerationJob[]>([]);
+  const [pendingJobIds, setPendingJobIds] = useState<string[]>([]);
+  const [transientErrors, setTransientErrors] = useState<
+    { id: string; title: string; message: string }[]
+  >([]);
 
   const activeChannel = enabledChannels.find((c) => c.id === channelId) || enabledChannels[0];
   const activeModelObj = useMemo(() => {
@@ -251,7 +255,7 @@ export default function StudioPage({
   const loadJobs = async () => {
     try {
       const r = await apiJson<{ items: GenerationJob[] }>('/api/jobs?limit=10');
-      setJobs(r.items);
+      setJobs((r.items || []).filter((j) => j.status !== 'failed'));
     } catch {}
   };
 
@@ -260,24 +264,77 @@ export default function StudioPage({
     loadJobs();
   }, []);
 
-  // Poll running jobs every 2.5s
+  // Poll running jobs every 2.5s & consume one-time failure errors without persisting them into job history
   useEffect(() => {
-    const hasActive = jobs.some((j) => j.status === 'queued' || j.status === 'running');
+    const hasActive =
+      jobs.some((j) => j.status === 'queued' || j.status === 'running') ||
+      pendingJobIds.length > 0;
     if (!hasActive) return;
     const t = setInterval(async () => {
       try {
         const r = await apiJson<{ items: GenerationJob[] }>('/api/jobs?limit=10');
-        const prevActive = new Set(jobs.filter((j) => j.status === 'queued' || j.status === 'running').map((j) => j.id));
-        const justFinished = r.items.some((j) => prevActive.has(j.id) && j.status === 'succeeded');
-        setJobs(r.items);
+        const visibleItems = (r.items || []).filter((j) => j.status !== 'failed');
+        const prevActive = new Set(
+          jobs.filter((j) => j.status === 'queued' || j.status === 'running').map((j) => j.id)
+        );
+        const justFinished = visibleItems.some(
+          (j) => prevActive.has(j.id) && j.status === 'succeeded'
+        );
+        setJobs(visibleItems);
         if (justFinished) {
           onJobSucceeded();
           notify('图片生成完成，已自动存入画廊');
         }
+
+        // Check tracked pending job IDs for completion or one-time failure
+        if (pendingJobIds.length > 0) {
+          const stillPending: string[] = [];
+          let newlySucceeded = false;
+          for (const pid of pendingJobIds) {
+            const listed = visibleItems.find((j) => j.id === pid);
+            if (listed) {
+              if (listed.status === 'queued' || listed.status === 'running') {
+                stillPending.push(pid);
+              } else if (listed.status === 'succeeded' && !justFinished) {
+                newlySucceeded = true;
+              }
+              continue;
+            }
+            // Not in visible list -> may have failed; fetch once and consume failed record
+            try {
+              const detail = await apiJson<GenerationJob>(
+                `/api/jobs/${pid}?consume_failed=true`
+              );
+              if (detail.status === 'failed') {
+                const msg = detail.error || '生成失败';
+                setTransientErrors((prev) => [
+                  {
+                    id: `${pid}_${Date.now()}`,
+                    title: `${detail.channel_name} · ${detail.model}`,
+                    message: msg,
+                  },
+                  ...prev.slice(0, 2),
+                ]);
+                notify(`生图失败：${msg.slice(0, 60)}`);
+              } else if (detail.status === 'queued' || detail.status === 'running') {
+                stillPending.push(pid);
+              } else if (detail.status === 'succeeded' && !justFinished) {
+                newlySucceeded = true;
+              }
+            } catch {
+              // 404 means already consumed/deleted
+            }
+          }
+          setPendingJobIds(stillPending);
+          if (newlySucceeded) {
+            onJobSucceeded();
+            notify('图片生成完成，已自动存入画廊');
+          }
+        }
       } catch {}
     }, 2500);
     return () => clearInterval(t);
-  }, [jobs, onJobSucceeded, notify]);
+  }, [jobs, pendingJobIds, onJobSucceeded, notify]);
 
   const openConversation = async (cid: string) => {
     setActiveConvId(cid);
@@ -475,10 +532,21 @@ export default function StudioPage({
       for (const rf of refFiles) {
         fd.append('files', rf.file);
       }
-      await apiJson('/api/generate', { method: 'POST', body: fd });
+      const res = await apiJson<{ job_id: string }>('/api/generate', { method: 'POST', body: fd });
+      if (res?.job_id) {
+        setPendingJobIds((prev) => (prev.includes(res.job_id) ? prev : [...prev, res.job_id]));
+      }
       notify('已提交生图任务，完成后将自动存入画廊');
       await loadJobs();
     } catch (e: any) {
+      setTransientErrors((prev) => [
+        {
+          id: `err_${Date.now()}`,
+          title: `${activeChannel.name} · ${activeModelObj.id}`,
+          message: e.message || '提交生图失败',
+        },
+        ...prev.slice(0, 2),
+      ]);
       notify(e.message);
     } finally {
       setSubmitting(false);
@@ -1195,6 +1263,35 @@ export default function StudioPage({
             </button>
           </div>
 
+          {/* One-time transient error banner (not saved in generation history) */}
+          {transientErrors.length > 0 && (
+            <div className="space-y-2">
+              {transientErrors.map((err) => (
+                <div
+                  key={err.id}
+                  className="bg-rose-500/10 border border-rose-500/35 rounded-2xl p-3 flex items-start justify-between gap-2.5 text-xs"
+                >
+                  <div className="flex items-start gap-2 min-w-0">
+                    <AlertCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="font-semibold text-rose-600 dark:text-rose-400">
+                        本次生图报错（仅一次性提示，不记入记录）· {err.title}
+                      </div>
+                      <div className="text-rose-700 dark:text-rose-300/95 break-words leading-relaxed">{err.message}</div>
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => setTransientErrors((prev) => prev.filter((x) => x.id !== err.id))}
+                    title="关闭提示"
+                    className="p-1 rounded-lg text-rose-400 hover:bg-rose-500/15 shrink-0 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
           {/* Recent Generation Jobs & Results */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
@@ -1210,14 +1307,12 @@ export default function StudioPage({
               </div>
             )}
 
-            {jobs.map((job) => (
+            {jobs.filter((job) => job.status !== 'failed').map((job) => (
               <div key={job.id} className="bg-surface border border-line rounded-2xl p-3 space-y-2.5">
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-2 min-w-0">
                     {job.status === 'running' || job.status === 'queued' ? (
                       <Loader2 className="w-3.5 h-3.5 text-blue-500 animate-spin shrink-0" />
-                    ) : job.status === 'failed' ? (
-                      <AlertCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />
                     ) : (
                       <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                     )}
@@ -1227,12 +1322,6 @@ export default function StudioPage({
                     {job.duration_ms ? `${(job.duration_ms / 1000).toFixed(1)}s` : job.stage} · {formatTime(job.created_at)}
                   </span>
                 </div>
-
-                {job.status === 'failed' && (
-                  <div className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-lg px-2.5 py-2">
-                    {job.error || '生成失败'}
-                  </div>
-                )}
 
                 {job.results && job.results.length > 0 && (
                   <div className={job.results.length === 1 ? 'grid grid-cols-1' : 'grid grid-cols-2 gap-2'}>

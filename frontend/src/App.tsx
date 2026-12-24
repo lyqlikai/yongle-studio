@@ -11,6 +11,7 @@ import DadianPage from './pages/DadianPage';
 import GalleryPage from './pages/GalleryPage';
 import SitesPage from './pages/SitesPage';
 import SettingsPage from './pages/SettingsPage';
+import ImageLightbox from './components/ImageLightbox';
 
 type TabId = 'studio' | 'reverse' | 'dadian' | 'gallery' | 'sites' | 'settings';
 
@@ -221,8 +222,8 @@ export default function App() {
               loadQuotas(true);
             }}
             onOpenGalleryItem={(item) => {
+              // 留在当前生图台直接全屏查看大图，关闭后不跳转画廊
               setSelectedGallery(item);
-              setTab('gallery');
             }}
             onOpenSites={() => setTab('sites')}
             notify={notify}
@@ -295,6 +296,27 @@ export default function App() {
           );
         })}
       </nav>
+
+      {/* Global Fullscreen Image Lightbox (stays on current tab on close) */}
+      <ImageLightbox
+        item={selectedGallery}
+        onClose={() => setSelectedGallery(null)}
+        onItemUpdated={(updated) => {
+          setSelectedGallery(updated);
+          setGalleryRefresh((n) => n + 1);
+        }}
+        onItemDeleted={(_id, nextStorage) => {
+          if (nextStorage) setStorage(nextStorage);
+          setGalleryRefresh((n) => n + 1);
+        }}
+        onItemRestored={() => {
+          setGalleryRefresh((n) => n + 1);
+        }}
+        onRemix={handleRemix}
+        onUseAsRef={handleUseAsRef}
+        onSendToReverse={handleSendToReverse}
+        notify={notify}
+      />
 
       {/* Toast */}
       {toast && (

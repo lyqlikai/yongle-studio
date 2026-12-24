@@ -1,10 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Star, Trash2, Download, Copy, Sparkles, Search, RotateCcw,
-  ImagePlus, X, HardDrive,
+  Star, Trash2, Search, HardDrive,
 } from 'lucide-react';
 import {
-  apiJson, copyText, formatBytes, formatTime,
+  apiJson, formatBytes,
   GalleryItem, ImageChannel, StorageUsage,
 } from '../api';
 
@@ -25,9 +24,6 @@ export default function GalleryPage({
   refreshKey,
   selectedItem,
   onSelectItem,
-  onRemix,
-  onUseAsRef,
-  onSendToReverse,
   onStorageChange,
   notify,
 }: Props) {
@@ -78,27 +74,6 @@ export default function GalleryPage({
     });
     setItems((prev) => prev.map((x) => (x.id === item.id ? updated : x)));
     if (selectedItem?.id === item.id) onSelectItem(updated);
-  };
-
-  const deleteItem = async (item: GalleryItem, permanent = false) => {
-    if (permanent && !confirm('永久删除后将释放磁盘空间且无法恢复，确认吗？')) return;
-    const r = await apiJson<{ storage: StorageUsage }>(
-      `/api/gallery/${item.id}?permanent=${permanent ? 'true' : 'false'}`,
-      { method: 'DELETE' }
-    );
-    setItems((prev) => prev.filter((x) => x.id !== item.id));
-    if (selectedItem?.id === item.id) onSelectItem(null);
-    setStorage(r.storage);
-    onStorageChange(r.storage);
-    notify(permanent ? '已永久删除并释放空间' : '已移入回收站');
-    loadGallery();
-  };
-
-  const restoreItem = async (item: GalleryItem) => {
-    await apiJson(`/api/gallery/${item.id}/restore`, { method: 'POST' });
-    notify('已从回收站恢复');
-    if (selectedItem?.id === item.id) onSelectItem(null);
-    loadGallery();
   };
 
   const emptyTrash = async () => {
@@ -236,150 +211,6 @@ export default function GalleryPage({
           ))}
         </div>
       </div>
-
-      {/* Lightbox (Desktop centered split / Mobile bottom sheet) */}
-      {selectedItem && (
-        <div
-          onClick={() => onSelectItem(null)}
-          className="fixed inset-0 z-50 bg-black/75 flex items-end lg:items-center justify-center lg:p-6"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full lg:max-w-5xl max-h-[92vh] bg-surface border border-line rounded-t-3xl lg:rounded-2xl overflow-hidden flex flex-col lg:flex-row"
-          >
-            {/* Image preview */}
-            <div className="lg:flex-1 bg-black/90 flex items-center justify-center relative min-h-[240px] max-h-[45vh] lg:max-h-[85vh]">
-              <img
-                src={selectedItem.image_url}
-                alt=""
-                className="max-w-full max-h-[45vh] lg:max-h-[85vh] object-contain"
-              />
-              <button
-                onClick={() => onSelectItem(null)}
-                className="absolute top-3 right-3 p-2 rounded-full bg-black/60 text-white hover:bg-black/80 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {/* Metadata & actions */}
-            <div className="lg:w-88 p-4 flex flex-col gap-3 overflow-y-auto border-t lg:border-t-0 lg:border-l border-line">
-              <div className="flex items-center justify-between">
-                <strong className="text-sm">作品详情</strong>
-                <button
-                  onClick={() => toggleFav(selectedItem)}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs border cursor-pointer ${
-                    selectedItem.favorite
-                      ? 'bg-amber-500/15 border-amber-500/40 text-amber-400'
-                      : 'bg-surface-2 border-line text-muted'
-                  }`}
-                >
-                  <Star className="w-3.5 h-3.5" fill={selectedItem.favorite ? 'currentColor' : 'none'} />
-                  {selectedItem.favorite ? '已收藏' : '收藏'}
-                </button>
-              </div>
-
-              <div className="text-xs space-y-1.5 bg-surface-2 rounded-xl p-3 border border-line">
-                <div className="flex justify-between"><span className="text-muted">渠道</span><span>{selectedItem.channel_name}</span></div>
-                <div className="flex justify-between"><span className="text-muted">模型</span><span className="font-mono">{selectedItem.model}</span></div>
-                <div className="flex justify-between"><span className="text-muted">尺寸</span><span>{selectedItem.width}×{selectedItem.height} ({selectedItem.size})</span></div>
-                {selectedItem.params?.steps && (
-                  <div className="flex justify-between"><span className="text-muted">步数 / 采样</span><span className="font-mono">{selectedItem.params.steps}步 · {selectedItem.params.sampler || 'euler'}/{selectedItem.params.scheduler || 'moss'}</span></div>
-                )}
-                {selectedItem.params?.seed !== undefined && selectedItem.params?.seed !== '' && (
-                  <div className="flex justify-between"><span className="text-muted">Seed</span><span className="font-mono">{selectedItem.params.seed}</span></div>
-                )}
-                <div className="flex justify-between"><span className="text-muted">体积 / 耗时</span><span>{formatBytes(selectedItem.bytes)} · {(selectedItem.duration_ms / 1000).toFixed(1)}s</span></div>
-                <div className="flex justify-between"><span className="text-muted">时间</span><span>{formatTime(selectedItem.created_at)}</span></div>
-              </div>
-
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-muted font-medium">完整提示词</span>
-                  <button
-                    onClick={async () => {
-                      await copyText(selectedItem.prompt);
-                      notify('已复制提示词');
-                    }}
-                    className="text-blue-500 hover:underline inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <Copy className="w-3 h-3" /> 复制
-                  </button>
-                </div>
-                <div className="text-xs bg-surface-2 border border-line rounded-xl p-2.5 max-h-36 overflow-y-auto leading-relaxed whitespace-pre-wrap">
-                  {selectedItem.prompt}
-                </div>
-              </div>
-
-              <div className="space-y-2 mt-auto pt-1">
-                {!selectedItem.deleted_at ? (
-                  <>
-                    <button
-                      onClick={() => {
-                        onRemix(selectedItem);
-                        onSelectItem(null);
-                      }}
-                      className="w-full py-2.5 rounded-xl bg-blue-600 text-white text-xs font-semibold hover:bg-blue-500 flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <Sparkles className="w-3.5 h-3.5" /> 同款参数再画一张
-                    </button>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        onClick={() => {
-                          onUseAsRef(selectedItem);
-                          onSelectItem(null);
-                        }}
-                        className="py-2 rounded-xl bg-surface-2 border border-line text-xs flex items-center justify-center gap-1 hover:border-blue-500/50 cursor-pointer"
-                      >
-                        <ImagePlus className="w-3.5 h-3.5" /> 用作参考图
-                      </button>
-                      <button
-                        onClick={() => {
-                          onSendToReverse(selectedItem);
-                          onSelectItem(null);
-                        }}
-                        className="py-2 rounded-xl bg-surface-2 border border-line text-xs flex items-center justify-center gap-1 hover:border-blue-500/50 cursor-pointer"
-                      >
-                        <Search className="w-3.5 h-3.5" /> 送去反推
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <a
-                        href={`${selectedItem.image_url}?download=true`}
-                        download={`${selectedItem.id}.webp`}
-                        className="py-2 rounded-xl bg-surface-2 border border-line text-xs flex items-center justify-center gap-1 hover:text-primary"
-                      >
-                        <Download className="w-3.5 h-3.5" /> 下载原图
-                      </a>
-                      <button
-                        onClick={() => deleteItem(selectedItem, false)}
-                        className="py-2 rounded-xl bg-surface-2 border border-line text-xs text-rose-400 flex items-center justify-center gap-1 hover:border-rose-500/40 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" /> 删除
-                      </button>
-                    </div>
-                  </>
-                ) : (
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      onClick={() => restoreItem(selectedItem)}
-                      className="py-2.5 rounded-xl bg-blue-600 text-white text-xs font-medium flex items-center justify-center gap-1 cursor-pointer"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" /> 恢复作品
-                    </button>
-                    <button
-                      onClick={() => deleteItem(selectedItem, true)}
-                      className="py-2.5 rounded-xl bg-rose-600 text-white text-xs font-medium flex items-center justify-center gap-1 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" /> 永久删除
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

@@ -946,6 +946,10 @@ async def api_generate(
     }
     con = get_conn()
     try:
+        # 顺手清理超过 10 分钟未被消费的残留失败任务，确保历史列表零垃圾
+        con.execute(
+            "DELETE FROM jobs WHERE status='failed' AND updated_at < datetime('now', '-10 minutes')"
+        )
         con.execute(
             """
             INSERT INTO jobs(id, status, stage, channel_id, channel_name, model, prompt, params_json, result_ids_json, error, duration_ms, created_at, updated_at)
@@ -965,7 +969,11 @@ async def api_generate(
 async def api_list_jobs(limit: int = Query(15, ge=1, le=50)):
     con = get_conn()
     try:
-        rows = con.execute("SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+        # 报错任务不记入生图记录，仅返回排队中/运行中/已完成的任务
+        rows = con.execute(
+            "SELECT * FROM jobs WHERE status != 'failed' ORDER BY created_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
         out = []
         for r in rows:
             d = dict(r)
@@ -984,8 +992,19 @@ async def api_list_jobs(limit: int = Query(15, ge=1, le=50)):
         con.close()
 
 
+@app.delete("/api/jobs/failed")
+async def api_clear_failed_jobs():
+    con = get_conn()
+    try:
+        cur = con.execute("DELETE FROM jobs WHERE status='failed'")
+        con.commit()
+        return {"ok": True, "removed": cur.rowcount}
+    finally:
+        con.close()
+
+
 @app.get("/api/jobs/{job_id}")
-async def api_get_job(job_id: str):
+async def api_get_job(job_id: str, consume_failed: bool = False):
     con = get_conn()
     try:
         r = con.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
@@ -1001,6 +1020,9 @@ async def api_get_job(job_id: str):
             d["results"] = [_serialize_gallery(g) for g in g_rows]
         else:
             d["results"] = []
+        if consume_failed and d.get("status") == "failed":
+            con.execute("DELETE FROM jobs WHERE id=?", (job_id,))
+            con.commit()
         return d
     finally:
         con.close()
