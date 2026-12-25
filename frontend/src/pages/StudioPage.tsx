@@ -10,6 +10,114 @@ import {
   ChannelQuota, DadianSummary, GalleryItem, GenerationJob, ImageChannel, LLMProvider,
 } from '../api';
 
+
+/**
+ * 将任意尺寸表达式（"1024x1536" / "3:4" / "2160*3840" / "auto"）格式化为统一带括号说明：
+ *   "1024×1536 (竖图 · 2:3 · 1K)"
+ * 兜底策略：
+ *  - 先解析 W×H（支持 x / × / * 分隔，或 W:H 比例）；
+ *  - 无法解析成具体数字时回退到已知比例表估算像素；
+ *  - 仍无法解析（如 auto / custom）则给出 "(自动比例 · 按原图跟随)" 的温和说明；
+ *  - 任何异常都回退到原始尺寸字符串，绝不抛错。
+ */
+const COMMON_ASPECTS = [
+  '21:9', '16:9', '3:2', '4:3', '5:4', '1:1', '4:5', '3:4', '2:3', '9:16',
+];
+
+const KNOWN_ASPECT_DIMS: Record<string, [number, number]> = {
+  '9:16': [1080, 1920],
+  '2:3': [1024, 1536],
+  '3:4': [1024, 1365],
+  '4:5': [1024, 1280],
+  '1:1': [1024, 1024],
+  '5:4': [1280, 1024],
+  '4:3': [1365, 1024],
+  '3:2': [1536, 1024],
+  '16:9': [1792, 1024],
+  '21:9': [2048, 878],
+  '2:1': [2048, 1024],
+};
+
+function gcd(a: number, b: number): number {
+  let x = Math.abs(a);
+  let y = Math.abs(b);
+  while (y) {
+    [x, y] = [y, x % y];
+  }
+  return x || 1;
+}
+
+function formatDimensionLabel(raw: string): string {
+  const s = (raw || '').trim();
+  if (!s) return s;
+  const low = s.toLowerCase().replace(/\s+/g, '');
+
+  let w = 0;
+  let h = 0;
+
+  // 1) W x H / W×H / W*H
+  const wh = low.match(/^(\d{3,5})(?:x|\*|×)(\d{3,5})$/);
+  if (wh) {
+    w = parseInt(wh[1], 10);
+    h = parseInt(wh[2], 10);
+  } else if (/^\d{1,2}:\d{1,2}$/.test(low)) {
+    // 2) W:H 比例
+    const [rw, rh] = low.split(':').map((n) => parseInt(n, 10));
+    const known = KNOWN_ASPECT_DIMS[low];
+    if (known) {
+      [w, h] = known;
+    } else if (rw > 0 && rh > 0) {
+      const base = 1024;
+      if (rw >= rh) {
+        w = base;
+        h = Math.round((base * rh) / rw);
+      } else {
+        h = base;
+        w = Math.round((base * rw) / rh);
+      }
+    }
+  }
+
+  // 3) 无法解析（auto / custom 等）温和兜底
+  if (w <= 0 || h <= 0) {
+    if (low === 'auto' || low === 'custom') {
+      return `${s} (自动比例 · 跟随原图)`;
+    }
+    return s;
+  }
+
+  const orientation = w === h ? '方图' : w > h ? '横图' : '竖图';
+  const g = gcd(w, h);
+  let rw = Math.round(w / g);
+  let rh = Math.round(h / g);
+
+  // 将非标准比例就近归一到常见摄影比例，避免出现 1365:1024 / 1088:1920 这种怪比
+  if (!COMMON_ASPECTS.includes(`${rw}:${rh}`)) {
+    const ratio = w / h;
+    let best = `${rw}:${rh}`;
+    let bestDiff = Infinity;
+    for (const label of COMMON_ASPECTS) {
+      const [cw, ch] = label.split(':').map((n) => parseInt(n, 10));
+      const diff = Math.abs(ratio - cw / ch);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        best = label;
+      }
+    }
+    [rw, rh] = best.split(':').map((n) => parseInt(n, 10));
+  }
+
+  // 按最长边估算档位：<=1500 -> 1K, <=2600 -> 2K, 其它 -> 4K
+  const longSide = Math.max(w, h);
+  const tier = longSide <= 1500 ? '1K' : longSide <= 2600 ? '2K' : '4K';
+
+  return `${w}×${h} (${orientation} · ${rw}:${rh} · ${tier})`;
+}
+
+function formatDimensionOptions(sizes: string[]): { value: string; label: string }[] {
+  return sizes.map((s) => ({ value: s, label: formatDimensionLabel(s) }));
+}
+
 export interface StudioPrefill {
   prompt?: string;
   negative_prompt?: string;
@@ -1105,31 +1213,11 @@ export default function StudioPage({
                   }}
                   className="w-full bg-surface-2 border border-line rounded-xl px-2.5 py-2 text-xs focus:outline-none focus:border-blue-500"
                 >
-                  {(activeModelObj?.sizes || ['1024x1536', '1536x1024', '1024x1024']).map((s) => (
-                    <option key={s} value={s}>
-                      {activeChannel?.adapter === 'latent_moss'
-                        ? s === '928x1536'
-                          ? '928×1536 (竖版 portrait)'
-                          : s === '1024x1024'
-                          ? '1024×1024 (方图 square)'
-                          : s === '1536x928'
-                          ? '1536×928 (横版 landscape)'
-                          : s
-                        : activeChannel?.adapter === 'mengma'
-                        ? s === '768x1024'
-                          ? '768×1024 (3:4 竖图 · 1K)'
-                          : s === '864x1152'
-                          ? '864×1152 (3:4 竖图 · 1K)'
-                          : s === '648x1152'
-                          ? '648×1152 (9:16 竖图 · 1K)'
-                          : s === '1024x1024'
-                          ? '1024×1024 (1:1 方图 · 1K)'
-                          : s === '1152x864'
-                          ? '1152×864 (4:3 横图 · 1K)'
-                          : s === '1152x648'
-                          ? '1152×648 (16:9 横图 · 1K)'
-                          : `${s} (1K)`
-                        : s}
+                  {formatDimensionOptions(
+                    activeModelObj?.sizes || ['1024x1536', '1536x1024', '1024x1024']
+                  ).map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
                     </option>
                   ))}
                 </select>
